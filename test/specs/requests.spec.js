@@ -523,4 +523,51 @@ describe('requests', function () {
         expect(error.message).toEqual('Unsupported protocol ftp:')
       })
   });
+
+  describe('slash-only baseURL', function () {
+    var URLS = [
+      '\\\\other.example/users',
+      '/\\other.example/users',
+      '\t/other.example/users',
+      '//other.example/users'
+    ];
+
+    function resolveOrigin(url) {
+      var anchor = document.createElement('a');
+      anchor.setAttribute('href', url);
+      anchor.setAttribute('href', anchor.href);
+      return anchor.protocol + '//' + anchor.host;
+    }
+
+    URLS.forEach(function (url) {
+      it('keeps the xhr request for ' + JSON.stringify(url) + ' on the current origin', function (done) {
+        axios.get(url, { baseURL: '/', allowAbsoluteUrls: false });
+
+        getAjaxRequest().then(function (request) {
+          expect(resolveOrigin(request.url)).toBe(resolveOrigin('/'));
+          done();
+        });
+      });
+
+      it('keeps the fetch request for ' + JSON.stringify(url) + ' on the current origin', function (done) {
+        var calls = [];
+        var fetch = function (input) {
+          calls.push(input);
+          return Promise.resolve(new Response('ok'));
+        };
+
+        axios.get(url, {
+          adapter: 'fetch',
+          env: { fetch: fetch },
+          baseURL: '/',
+          allowAbsoluteUrls: false
+        }).then(function () {
+          expect(calls.length).toBe(1);
+          var requested = typeof calls[0] === 'string' ? calls[0] : calls[0].url;
+          expect(resolveOrigin(requested)).toBe(resolveOrigin('/'));
+          done();
+        }).catch(done.fail);
+      });
+    });
+  });
 });
