@@ -567,6 +567,260 @@ describe('supports fetch with nodejs', function () {
     }
   });
 
+  it('should omit the default cache mode when the runtime rejects it', async function () {
+    let capturedCache = 'unset';
+
+    class RestrictedCacheRequest extends Request {
+      constructor(url, init) {
+        capturedCache = init && init.cache;
+
+        if (capturedCache !== undefined && capturedCache !== 'no-store') {
+          throw new TypeError(`Unsupported cache mode: ${capturedCache}`);
+        }
+
+        super(url, init);
+      }
+    }
+
+    let captured;
+
+    const response = await fetchAxios.get('/restricted-cache', {
+      env: {
+        Request: RestrictedCacheRequest,
+        fetch(input) {
+          captured = input;
+          return Promise.resolve(new Response('ok'));
+        }
+      }
+    });
+
+    assert.strictEqual(response.data, 'ok');
+    assert.strictEqual(capturedCache, undefined);
+    assert.strictEqual(captured.redirect, 'follow');
+  });
+
+  it('should omit the default cache mode when the rejected mode is also polluted', async function () {
+    let capturedCache = 'unset';
+
+    class RestrictedCacheRequest extends Request {
+      constructor(url, init) {
+        capturedCache = init && init.cache;
+
+        if (capturedCache !== undefined && capturedCache !== 'no-store') {
+          throw new TypeError(`Unsupported cache mode: ${capturedCache}`);
+        }
+
+        super(url, init);
+      }
+    }
+
+    Object.prototype.cache = 'default';
+
+    try {
+      const response = await fetchAxios.get('/polluted-cache', {
+        env: {
+          Request: RestrictedCacheRequest,
+          fetch() {
+            return Promise.resolve(new Response('ok'));
+          }
+        }
+      });
+
+      assert.strictEqual(response.data, 'ok');
+      assert.strictEqual(capturedCache, undefined);
+    } finally {
+      delete Object.prototype.cache;
+    }
+  });
+
+  it('should keep the default cache mode when other Request options are polluted', async function () {
+    let captured;
+
+    Object.prototype.cache = 'no-store';
+    Object.prototype.mode = 'navigate';
+
+    try {
+      const response = await fetchAxios.get('/polluted-mode', {
+        env: {
+          fetch(input) {
+            captured = input;
+            return Promise.resolve(new Response('ok'));
+          }
+        }
+      });
+
+      assert.strictEqual(response.data, 'ok');
+      assert.strictEqual(captured.cache, 'default');
+    } finally {
+      delete Object.prototype.cache;
+      delete Object.prototype.mode;
+    }
+  });
+
+  [false, true].forEach((polluted) => {
+    it(`should omit cache when every explicit mode is rejected${polluted ? ' with polluted options' : ''}`, async function () {
+      let capturedInit;
+
+      class CacheDisabledRequest extends Request {
+        constructor(input, init) {
+          if (init && init.cache !== undefined) {
+            throw new TypeError(
+              "The 'cache' field on 'RequestInitializerDict' is not implemented."
+            );
+          }
+
+          super(input, init);
+          capturedInit = init;
+        }
+      }
+
+      try {
+        if (polluted) {
+          Object.prototype.cache = 'default';
+          Object.prototype.mode = 'navigate';
+        }
+
+        const response = await fetchAxios.get('/cache-disabled', {
+          env: {
+            Request: CacheDisabledRequest,
+            fetch() {
+              return Promise.resolve(new Response('ok'));
+            }
+          }
+        });
+
+        assert.strictEqual(response.data, 'ok');
+        assert.strictEqual(Object.getPrototypeOf(capturedInit), null);
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(capturedInit, 'cache'), false);
+        assert.strictEqual(capturedInit.mode, 'cors');
+        assert.strictEqual(capturedInit.redirect, 'follow');
+      } finally {
+        if (polluted) {
+          delete Object.prototype.cache;
+          delete Object.prototype.mode;
+        }
+      }
+    });
+  });
+
+  it('should keep the default cache mode when a polluted body prevents capability probes', async function () {
+    let captured;
+
+    Object.prototype.cache = 'no-store';
+    Object.prototype.body = 'unexpected GET body';
+
+    try {
+      const response = await fetchAxios.get('/polluted-body', {
+        env: {
+          fetch(input) {
+            captured = input;
+            return Promise.resolve(new Response('ok'));
+          }
+        }
+      });
+
+      assert.strictEqual(response.data, 'ok');
+      assert.strictEqual(captured.cache, 'default');
+      assert.strictEqual(captured.body, null);
+    } finally {
+      delete Object.prototype.cache;
+      delete Object.prototype.body;
+    }
+  });
+
+  ['no-store', 'no-cache', 'default'].forEach((cache) => {
+    it(`should preserve an explicit ${cache} cache option on a restricted runtime`, async function () {
+      class RestrictedCacheRequest extends Request {
+        constructor(input, init) {
+          if (
+            init &&
+            init.cache !== undefined &&
+            init.cache !== 'no-store' &&
+            init.cache !== 'no-cache'
+          ) {
+            throw new TypeError(`Unsupported cache mode: ${init.cache}`);
+          }
+
+          super(input, init);
+        }
+      }
+
+      const fetchOptions = Object.freeze({ cache });
+      let fetchCalls = 0;
+      const customFetch = (input, init) => {
+        fetchCalls++;
+        assert.strictEqual(input.cache, cache);
+        assert.strictEqual(init.cache, cache);
+        return Promise.resolve(new Response('ok'));
+      };
+      const response = fetchAxios.get('/explicit-cache', {
+        fetchOptions,
+        env: {
+          Request: RestrictedCacheRequest,
+          fetch: customFetch
+        }
+      });
+
+      if (cache === 'default') {
+        await assert.rejects(response, { message: 'Unsupported cache mode: default' });
+        assert.strictEqual(fetchCalls, 0);
+      } else {
+        assert.strictEqual((await response).data, 'ok');
+        assert.strictEqual(fetchCalls, 1);
+      }
+
+      assert.strictEqual(fetchOptions.cache, cache);
+    });
+  });
+
+  describe('fetch cache compatibility', () => {
+    [undefined, 'no-store', 'no-cache'].forEach((cache) => {
+      it(`preserves ${cache || 'the native default'} cache behavior`, async function () {
+        let captured;
+        const response = await fetchAxios.get('/cache', {
+          fetchOptions: cache === undefined ? undefined : { cache },
+          env: {
+            fetch(input) {
+              captured = input;
+              return Promise.resolve(new Response('ok'));
+            }
+          }
+        });
+
+        assert.strictEqual(response.data, 'ok');
+        assert.strictEqual(captured.cache, cache || 'default');
+      });
+    });
+
+    it('omits cache when the Request implementation rejects every explicit mode', async function () {
+      let capturedInit;
+
+      class CacheDisabledRequest extends Request {
+        constructor(input, init) {
+          if (init && init.cache !== undefined) {
+            throw new TypeError("The 'cache' field on 'RequestInitializerDict' is not implemented.");
+          }
+
+          super(input, init);
+          capturedInit = init;
+        }
+      }
+
+      const response = await fetchAxios.get('/cache-disabled', {
+        env: {
+          Request: CacheDisabledRequest,
+          fetch() {
+            return Promise.resolve(new Response('ok'));
+          }
+        }
+      });
+
+      assert.strictEqual(response.data, 'ok');
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(capturedInit, 'cache'), false);
+      assert.strictEqual(capturedInit.redirect, 'follow');
+    });
+  });
+
   it('should expose an unfollowed redirect response in Node when maxRedirects is zero', async function () {
     let finalRequests = 0;
 
@@ -747,17 +1001,19 @@ describe('supports fetch with nodejs', function () {
   });
  
   describe('size limits (GHSA-777c-7fjr-54vf)', () => {
+    // Give each server its own port so aborted uploads cannot reset later
+    // requests through a reused fetch connection pool.
     it('should reject an outbound body that exceeds maxBodyLength with ERR_BAD_REQUEST', async () => {
       const server = await startHTTPServer(
         (req, res) => {
           res.end('ok');
         },
-        { port: 4444 }
+        { port: 0 }
       );
 
       try {
         await assert.rejects(
-          fetchAxios.post(`${LOCAL_SERVER_URL}/`, 'A'.repeat(2048), {
+          fetchAxios.post(`http://localhost:${server.address().port}/`, 'A'.repeat(2048), {
             maxBodyLength: 1024,
           }),
           (err) => {
@@ -801,12 +1057,12 @@ describe('supports fetch with nodejs', function () {
             res.end('ok');
           });
         },
-        { port: 4444 }
+        { port: 0 }
       );
 
       try {
         await assert.rejects(
-          fetchAxios.post(`${LOCAL_SERVER_URL}/`, makeUploadStream(2048), {
+          fetchAxios.post(`http://localhost:${server.address().port}/`, makeUploadStream(2048), {
             maxBodyLength: 1024,
             headers: { 'Content-Type': 'application/octet-stream' }
           }),
@@ -839,14 +1095,14 @@ describe('supports fetch with nodejs', function () {
             res.end('ok');
           });
         },
-        { port: 4444 }
+        { port: 0 }
       );
 
       try {
         await assert.rejects(
           // A caller-declared Content-Length that under-reports the real body
           // must not let an oversized stream slip past the limit.
-          fetchAxios.post(`${LOCAL_SERVER_URL}/`, makeUploadStream(8192), {
+          fetchAxios.post(`http://localhost:${server.address().port}/`, makeUploadStream(8192), {
             maxBodyLength: 1024,
             headers: {
               'Content-Type': 'application/octet-stream',
@@ -955,12 +1211,12 @@ describe('supports fetch with nodejs', function () {
           res.setHeader('Content-Length', Buffer.byteLength(payload));
           res.end(payload);
         },
-        { port: 4444 }
+        { port: 0 }
       );
 
       try {
         await assert.rejects(
-          fetchAxios.get(`${LOCAL_SERVER_URL}/`, {
+          fetchAxios.get(`http://localhost:${server.address().port}/`, {
             maxContentLength: 1024,
           }),
           (err) => {
@@ -1018,12 +1274,12 @@ describe('supports fetch with nodejs', function () {
           };
           writeNext();
         },
-        { port: 4444 }
+        { port: 0 }
       );
 
       try {
         await assert.rejects(
-          fetchAxios.get(`${LOCAL_SERVER_URL}/`, {
+          fetchAxios.get(`http://localhost:${server.address().port}/`, {
             maxContentLength: 512,
           }),
           (err) => {
@@ -1085,11 +1341,11 @@ describe('supports fetch with nodejs', function () {
         (req, res) => {
           res.end(payload);
         },
-        { port: 4444 }
+        { port: 0 }
       );
 
       try {
-        const { data } = await fetchAxios.get(`${LOCAL_SERVER_URL}/`, {
+        const { data } = await fetchAxios.get(`http://localhost:${server.address().port}/`, {
           maxContentLength: 1024,
         });
         assert.strictEqual(data, payload);
@@ -1112,12 +1368,12 @@ describe('supports fetch with nodejs', function () {
             res.end(JSON.stringify({ received: bytesReceived }));
           });
         },
-        { port: 4444 }
+        { port: 0 }
       );
 
       try {
         const { data } = await fetchAxios.post(
-          `${LOCAL_SERVER_URL}/`,
+          `http://localhost:${server.address().port}/`,
           makeUploadStream(payloadLength),
           {
             maxBodyLength: 1024,
@@ -1143,11 +1399,11 @@ describe('supports fetch with nodejs', function () {
             res.end('ok');
           });
         },
-        { port: 4444 }
+        { port: 0 }
       );
 
       try {
-        await fetchAxios.post(`${LOCAL_SERVER_URL}/`, payload, {
+        await fetchAxios.post(`http://localhost:${server.address().port}/`, payload, {
           maxBodyLength: 1024,
         });
         assert.strictEqual(received, payload);
