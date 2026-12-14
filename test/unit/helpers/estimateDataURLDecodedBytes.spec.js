@@ -1,9 +1,19 @@
 import assert from 'assert';
-import estimateDataURLDecodedBytes from '../../../lib/helpers/estimateDataURLDecodedBytes.js';
+import estimateDataURLDecodedBytes, {
+  estimateDataURLBufferAllocation
+} from '../../../lib/helpers/estimateDataURLDecodedBytes.js';
 
 describe('estimateDataURLDecodedBytes', () => {
   it('should return 0 for non-data URLs', () => {
     assert.strictEqual(estimateDataURLDecodedBytes('http://example.com'), 0);
+  });
+
+  it('should follow the protocol case rules of each decoder', () => {
+    ['DATA:', 'DaTa:'].forEach((scheme) => {
+      assert.strictEqual(estimateDataURLBufferAllocation(scheme + 'text/plain,payload'), 0);
+      assert.strictEqual(estimateDataURLDecodedBytes(scheme + 'text/plain,payload'), 7);
+    });
+    assert.strictEqual(estimateDataURLBufferAllocation('data:text/plain,payload'), 7);
   });
 
   it('should calculate length for simple non-base64 data URL', () => {
